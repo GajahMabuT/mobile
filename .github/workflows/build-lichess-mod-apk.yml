@@ -1,0 +1,319 @@
+name: Build Lichess Live UCI Mod APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      target_abi:
+        description: 'Target Android ABI (android-arm64 untuk HP 64-bit modern, android-arm untuk 32-bit)'
+        required: false
+        default: 'android-arm64'
+        type: choice
+        options:
+          - android-arm64
+          - android-arm
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect Flutter version from pubspec.lock
+        id: flver
+        run: |
+          python3 - << 'PYEOF'
+          import os
+          import re
+          from pathlib import Path
+
+          ver = "3.50.3"
+          lock = Path("pubspec.lock")
+          if lock.is_file():
+              txt = lock.read_text(encoding="utf-8", errors="ignore")
+              m = re.search(r'^\s*flutter:\s*["\']?([0-9]+\.[0-9]+\.[0-9]+[^\s"\']*)["\']?', txt, re.M)
+              if m:
+                  ver = m.group(1)
+          print(f"Detected Flutter version: {ver}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={ver}\n")
+          PYEOF
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.flver.outputs.version }}
+          channel: 'stable'
+          cache: true
+
+      - name: Prepare Android SDK 37 & locate NDK
+        id: ndk
+        run: |
+          python3 - << 'PYEOF'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          android_home = Path(os.environ.get("ANDROID_HOME", "/usr/local/lib/android/sdk"))
+          sdkmanager = android_home / "cmdline-tools" / "latest" / "bin" / "sdkmanager"
+          if sdkmanager.is_file():
+              subprocess.run([str(sdkmanager), "--licenses"], input="y\n" * 40, text=True, check=False)
+              subprocess.run(
+                  [str(sdkmanager), "platforms;android-37", "build-tools;37.0.0"],
+                  input="y\n" * 10,
+                  text=True,
+                  check=False,
+              )
+
+          ndk_dir = os.environ.get("ANDROID_NDK_LATEST_HOME") or os.environ.get("ANDROID_NDK_HOME") or ""
+          if not ndk_dir or not Path(ndk_dir).is_dir():
+              ndk_root = android_home / "ndk"
+              if ndk_root.is_dir():
+                  versions = sorted([p for p in ndk_root.iterdir() if p.is_dir()])
+                  if versions:
+                      ndk_dir = str(versions[-1])
+
+          if not ndk_dir or not Path(ndk_dir).is_dir():
+              subprocess.run([str(sdkmanager), "ndk;27.2.12479018"], input="y\n" * 10, text=True, check=True)
+              ndk_dir = str(android_home / "ndk" / "27.2.12479018")
+
+          print(f"Using NDK: {ndk_dir}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"ndk_dir={ndk_dir}\n")
+          PYEOF
+
+      - name: Build UCI Chess Engines (2000-2200 Elo) & ensure AndroidManifest extractNativeLibs
+        env:
+          NDK_DIR: ${{ steps.ndk.outputs.ndk_dir }}
+          TARGET_ABI: ${{ inputs.target_abi || 'android-arm64' }}
+        run: |
+          python3 - << 'PYEOF'
+          import os
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          ndk_dir = Path(os.environ["NDK_DIR"])
+          target_abi = os.environ.get("TARGET_ABI", "android-arm64")
+          if target_abi == "android-arm":
+              jni_abi = "armeabi-v7a"
+              clang_prefix = "armv7a-linux-androideabi"
+          else:
+              jni_abi = "arm64-v8a"
+              clang_prefix = "aarch64-linux-android"
+
+          # 1. Ensure android:extractNativeLibs="true" on <application> in AndroidManifest.xml
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest.is_file():
+              mtxt = manifest.read_text(encoding="utf-8")
+              if "extractNativeLibs" not in mtxt:
+                  mtxt = mtxt.replace("<application", '<application\n        android:extractNativeLibs="true"', 1)
+                  manifest.write_text(mtxt, encoding="utf-8")
+                  print("Patched AndroidManifest.xml with android:extractNativeLibs=true")
+
+          out_dir = Path("android/app/src/main/jniLibs") / jni_abi
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          toolchain = ndk_dir / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
+          cc = None
+          cxx = None
+          for api in ("26", "24", "28"):
+              cand_cc = toolchain / f"{clang_prefix}{api}-clang"
+              cand_cxx = toolchain / f"{clang_prefix}{api}-clang++"
+              if cand_cc.is_file() and cand_cxx.is_file():
+                  cc = str(cand_cc)
+                  cxx = str(cand_cxx)
+                  break
+          if not cc or not cxx:
+              raise SystemExit(f"ERROR: Compiler {clang_prefix} tidak ditemukan di {toolchain}")
+
+          strip_bin = str(toolchain / "llvm-strip")
+
+          def run_cmd(cmd, cwd=None, check=True):
+              print("CMD:", " ".join(str(x) for x in cmd))
+              return subprocess.run(cmd, cwd=cwd, check=check)
+
+          def is_elf_binary(path: Path) -> bool:
+              if not path.is_file() or path.is_symlink():
+                  return False
+              try:
+                  with open(path, "rb") as f:
+                      return f.read(4) == b"\x7fELF"
+              except OSError:
+                  return False
+
+          def strip_safe(path: Path):
+              if Path(strip_bin).is_file():
+                  subprocess.run([strip_bin, str(path)], check=False)
+
+          work_dir = Path("/tmp/engines_build")
+          if work_dir.exists():
+              shutil.rmtree(work_dir)
+          work_dir.mkdir(parents=True, exist_ok=True)
+
+          # 2. Engine 1: BBC 1.1 (~2096 Elo)
+          print(f"=== Building BBC 1.1 ({jni_abi}) ===")
+          bbc_src = work_dir / "bbc_src"
+          run_cmd(["git", "clone", "--depth", "1", "https://github.com/maksimKorzh/bbc.git", str(bbc_src)])
+          bbc_11 = bbc_src / "src" / "bbc_1.1.c"
+          if not bbc_11.is_file():
+              candidates = sorted(bbc_src.rglob("*1.1*.c")) + sorted(bbc_src.rglob("*.c"))
+              if not candidates:
+                  raise SystemExit("ERROR: File sumber C untuk BBC tidak ditemukan!")
+              bbc_11 = candidates[0]
+
+          bbc_out = out_dir / "libengine_bbc.so"
+          run_cmd([
+              cc, "-O3", "-std=gnu99", "-fPIE", "-pie",
+              "-Wno-implicit-function-declaration",
+              "-Wno-int-conversion",
+              "-Wno-incompatible-function-pointer-types",
+              "-Wno-format",
+              str(bbc_11), "-lm", "-o", str(bbc_out)
+          ])
+          strip_safe(bbc_out)
+          assert is_elf_binary(bbc_out), "libengine_bbc.so tidak valid!"
+          print(f"SUCCESS BBC 1.1 -> {bbc_out} ({bbc_out.stat().st_size} bytes)")
+
+          # 3. Engine 2: Baislicka (~2200 Elo)
+          print(f"=== Building Baislicka ({jni_abi}) ===")
+          bais_src = work_dir / "baislicka_src"
+          bais_out = out_dir / "libengine_baislicka.so"
+          bais_ok = False
+
+          res_clone = run_cmd(
+              ["git", "clone", "--depth", "1", "--recursive", "https://github.com/kz04px/Baislicka.git", str(bais_src)],
+              check=False,
+          )
+          if res_clone.returncode == 0:
+              run_cmd(["git", "-C", str(bais_src), "submodule", "update", "--init", "--recursive"], check=False)
+              x86_flags = ["-march=native", "-mtune=native", "-mpopcnt", "-mbmi2", "-mavx2", "-msse4.2"]
+              for cm in bais_src.rglob("CMakeLists.txt"):
+                  txt = cm.read_text(encoding="utf-8", errors="ignore")
+                  for fl in x86_flags:
+                      txt = txt.replace(fl, "")
+                  cm.write_text(txt, encoding="utf-8")
+
+              if (bais_src / "CMakeLists.txt").is_file():
+                  bais_build = work_dir / "baislicka_build"
+                  cmake_cfg = run_cmd([
+                      "cmake", "-S", str(bais_src), "-B", str(bais_build),
+                      f"-DCMAKE_TOOLCHAIN_FILE={ndk_dir}/build/cmake/android.toolchain.cmake",
+                      f"-DANDROID_ABI={jni_abi}",
+                      "-DANDROID_PLATFORM=android-26",
+                      "-DANDROID_STL=c++_static",
+                      "-DCMAKE_BUILD_TYPE=Release",
+                  ], check=False)
+                  if cmake_cfg.returncode == 0:
+                      run_cmd(["cmake", "--build", str(bais_build), "-j", str(os.cpu_count() or 2)], check=False)
+                      bins = []
+                      for p in sorted(bais_build.rglob("*")):
+                          if "CMakeFiles" in p.parts:
+                              continue
+                          low = p.name.lower()
+                          if "test" in low or "perft" in low or low.endswith(".a") or low.endswith(".so"):
+                              continue
+                          if is_elf_binary(p):
+                              bins.append(p)
+                      if bins:
+                          chosen = next((b for b in bins if "baislicka" in b.name.lower()), bins[0])
+                          shutil.copy2(chosen, bais_out)
+                          strip_safe(bais_out)
+                          bais_ok = is_elf_binary(bais_out)
+                          print(f"SUCCESS Baislicka (CMake) -> {chosen.name}")
+
+              if not bais_ok:
+                  src_root = bais_src / "src" if (bais_src / "src").is_dir() else bais_src
+                  srcs = [
+                      p for p in sorted(src_root.rglob("*"))
+                      if p.is_file()
+                      and p.suffix in (".c", ".cpp", ".cc")
+                      and "test" not in p.name.lower()
+                      and "perft" not in p.name.lower()
+                      and ".git" not in p.parts
+                  ]
+                  inc_dirs = {str(bais_src), str(src_root)}
+                  for d in bais_src.rglob("*"):
+                      if d.is_dir() and d.name in ("src", "include", "libs", "external", "libchess"):
+                          inc_dirs.add(str(d))
+                  inc_flags = [f"-I{d}" for d in sorted(inc_dirs)]
+                  has_cpp = any(p.suffix in (".cpp", ".cc") for p in srcs)
+                  if srcs:
+                      if has_cpp:
+                          for std in ("-std=c++20", "-std=c++17"):
+                              r = run_cmd(
+                                  [cxx, "-O3", std, "-fPIE", "-pie", "-static-libstdc++", "-pthread"]
+                                  + inc_flags + [str(s) for s in srcs] + ["-lm", "-o", str(bais_out)],
+                                  check=False,
+                              )
+                              if r.returncode == 0 and is_elf_binary(bais_out):
+                                  strip_safe(bais_out)
+                                  bais_ok = True
+                                  print(f"SUCCESS Baislicka (Direct {std})")
+                                  break
+                      else:
+                          r = run_cmd(
+                              [cc, "-O3", "-std=gnu11", "-fPIE", "-pie", "-pthread"]
+                              + inc_flags + [str(s) for s in srcs] + ["-lm", "-o", str(bais_out)],
+                              check=False,
+                          )
+                          if r.returncode == 0 and is_elf_binary(bais_out):
+                              strip_safe(bais_out)
+                              bais_ok = True
+                              print("SUCCESS Baislicka (Direct C11)")
+
+          if not bais_ok:
+              print("WARNING: Baislicka gagal di-compile, fallback ke BBC 1.0 (~1960 Elo)...")
+              bbc_10 = bbc_src / "src" / "bbc_1.0.c"
+              if bbc_10.is_file():
+                  fb_out = out_dir / "libengine_bbc10.so"
+                  run_cmd([
+                      cc, "-O3", "-std=gnu99", "-fPIE", "-pie",
+                      "-Wno-implicit-function-declaration",
+                      "-Wno-int-conversion",
+                      "-Wno-incompatible-function-pointer-types",
+                      "-Wno-format",
+                      str(bbc_10), "-lm", "-o", str(fb_out)
+                  ])
+                  strip_safe(fb_out)
+                  print(f"SUCCESS Fallback BBC 1.0 -> {fb_out}")
+              else:
+                  raise SystemExit("ERROR: Engine kedua gagal di-compile!")
+
+          print("=== Final bundled UCI engines ===")
+          for f in sorted(out_dir.iterdir()):
+              print(f" - {f.name}: {f.stat().st_size} bytes")
+          PYEOF
+
+      - name: Install Flutter dependencies & generate l10n
+        run: |
+          flutter pub get
+          flutter gen-l10n || true
+
+      - name: Build Lichess Mod APK (Release)
+        env:
+          TARGET_ABI: ${{ inputs.target_abi || 'android-arm64' }}
+        run: |
+          if [ -f "lib/main_fdroid.dart" ]; then
+            echo "Building FOSS entrypoint: lib/main_fdroid.dart ($TARGET_ABI)"
+            flutter build apk --release -t lib/main_fdroid.dart --target-platform "$TARGET_ABI"
+          else
+            echo "Building default entrypoint: lib/main.dart ($TARGET_ABI)"
+            flutter build apk --release --target-platform "$TARGET_ABI"
+          fi
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lichess-LiveUCI-Mod-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
