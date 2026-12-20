@@ -294,10 +294,11 @@ jobs:
               print(f" - {f.name}: {f.stat().st_size} bytes")
           PYEOF
 
-      - name: Install Flutter dependencies & generate l10n
+      - name: Install Flutter dependencies & generate code (l10n + freezed/build_runner)
         run: |
           flutter pub get
-          flutter gen-l10n || true
+          flutter gen-l10n
+          dart run build_runner build --delete-conflicting-outputs
 
       - name: Build Lichess Mod APK (Release)
         env:
