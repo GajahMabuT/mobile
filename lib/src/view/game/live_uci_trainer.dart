@@ -273,8 +273,12 @@ class _LiveUciTrainerOverlayState extends ConsumerState<LiveUciTrainerOverlay> {
 
     final screenSize = MediaQuery.sizeOf(context);
     final panelWidth = _collapsed ? 52.0 : 292.0;
-    final clampedX = _panelPos.dx.clamp(6.0, math.max(6.0, screenSize.width - panelWidth - 6.0));
-    final clampedY = _panelPos.dy.clamp(36.0, math.max(36.0, screenSize.height - 120.0));
+    final double clampedX = _panelPos.dx
+        .clamp(6.0, math.max(6.0, screenSize.width - panelWidth - 6.0))
+        .toDouble();
+    final double clampedY = _panelPos.dy
+        .clamp(36.0, math.max(36.0, screenSize.height - 120.0))
+        .toDouble();
 
     return DefaultTextStyle(
       style: const TextStyle(
@@ -314,8 +318,12 @@ class _LiveUciTrainerOverlayState extends ConsumerState<LiveUciTrainerOverlay> {
       onPanUpdate: (d) {
         setState(() {
           _panelPos = Offset(
-            (_panelPos.dx + d.delta.dx).clamp(6.0, math.max(6.0, screenSize.width - 58.0)),
-            (_panelPos.dy + d.delta.dy).clamp(36.0, math.max(36.0, screenSize.height - 96.0)),
+            (_panelPos.dx + d.delta.dx)
+                .clamp(6.0, math.max(6.0, screenSize.width - 58.0))
+                .toDouble(),
+            (_panelPos.dy + d.delta.dy)
+                .clamp(36.0, math.max(36.0, screenSize.height - 96.0))
+                .toDouble(),
           );
         });
       },
@@ -352,8 +360,8 @@ class _LiveUciTrainerOverlayState extends ConsumerState<LiveUciTrainerOverlay> {
   }
 
   Widget _buildExpandedPanel(Size screenSize) {
-    final clampedCp = _analysis.evalWhiteCp.clamp(-800, 800);
-    final whiteRatio = ((clampedCp + 800) / 1600.0).clamp(0.05, 0.95);
+    final int clampedCp = _analysis.evalWhiteCp.clamp(-800, 800).toInt();
+    final double whiteRatio = ((clampedCp + 800) / 1600.0).clamp(0.05, 0.95).toDouble();
     final scoreColor = _analysis.evalWhiteCp >= 80
         ? const Color(0xFF10B981)
         : _analysis.evalWhiteCp <= -80
@@ -388,8 +396,12 @@ class _LiveUciTrainerOverlayState extends ConsumerState<LiveUciTrainerOverlay> {
             onPanUpdate: (d) {
               setState(() {
                 _panelPos = Offset(
-                  (_panelPos.dx + d.delta.dx).clamp(6.0, math.max(6.0, screenSize.width - 298.0)),
-                  (_panelPos.dy + d.delta.dy).clamp(36.0, math.max(36.0, screenSize.height - 140.0)),
+                  (_panelPos.dx + d.delta.dx)
+                      .clamp(6.0, math.max(6.0, screenSize.width - 298.0))
+                      .toDouble(),
+                  (_panelPos.dy + d.delta.dy)
+                      .clamp(36.0, math.max(36.0, screenSize.height - 140.0))
+                      .toDouble(),
                 );
               });
             },
