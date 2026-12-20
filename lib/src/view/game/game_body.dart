@@ -32,6 +32,7 @@ import 'package:lichess_mobile/src/view/game/game_player.dart';
 import 'package:lichess_mobile/src/view/game/game_result_dialog.dart';
 import 'package:lichess_mobile/src/view/game/game_screen_providers.dart';
 import 'package:lichess_mobile/src/view/game/game_settings.dart';
+import 'package:lichess_mobile/src/view/game/live_uci_trainer.dart';
 import 'package:lichess_mobile/src/view/tournament/tournament_screen.dart';
 import 'package:lichess_mobile/src/widgets/adaptive_action_sheet.dart';
 import 'package:lichess_mobile/src/widgets/adaptive_bottom_sheet.dart';
@@ -415,44 +416,55 @@ class _PlayableGameBoardState() extends ConsumerState<_PlayableGameBoard> {
       },
       child: WakelockWidget(
         shouldEnableOnFocusGained: () => shell.playable,
-        child: GameLayout(
-          boardKey: widget.boardKey,
-          controllerParams: ControllerBoardParams(
-            controller: _controller,
-            variant: shell.variant,
-            pockets: shell.pockets,
-            onMove: (move, {viaDragAndDrop}) {
-              ref.read(_ctrlProvider.notifier).userMove(move, viaDragAndDrop: viaDragAndDrop);
-            },
-          ),
-          boardSettingsOverrides: BoardSettingsOverrides(
-            animationDuration: animationDuration,
-            autoQueenPromotion: shell.canAutoQueen,
-            autoQueenPromotionOnPremove: shell.canAutoQueenOnPremove,
-            blindfoldMode: blindfoldMode,
-            enablePremoves: shell.canPremove && boardPrefs.premoves,
-          ),
-          orientation: orientation,
-          topTable: _GamePlayerTable(
-            gameId: widget.gameId,
-            side: topSide,
-            clockKey: topSide == Side.white ? widget.whiteClockKey : widget.blackClockKey,
-          ),
-          bottomTable: _GamePlayerTable(
-            gameId: widget.gameId,
-            side: bottomSide,
-            clockKey: bottomSide == Side.white ? widget.whiteClockKey : widget.blackClockKey,
-            // The claim-win countdown / choices are the user's action, so they
-            // are shown in the bottom table only.
-            showOpponentLeftCountdown: true,
-          ),
-          moveListBuilder: (type) => _GameMoveList(gameId: widget.gameId, type: type),
-          zenMode: shell.zen,
-          userActionsBar: _GameBottomBar(
-            id: widget.gameId,
-            onLoadGameCallback: widget.onLoadGameCallback,
-            onNewOpponentCallback: widget.onNewOpponentCallback,
-          ),
+        child: Stack(
+          children: [
+            GameLayout(
+              boardKey: widget.boardKey,
+              controllerParams: ControllerBoardParams(
+                controller: _controller,
+                variant: shell.variant,
+                pockets: shell.pockets,
+                onMove: (move, {viaDragAndDrop}) {
+                  ref.read(_ctrlProvider.notifier).userMove(move, viaDragAndDrop: viaDragAndDrop);
+                },
+              ),
+              boardSettingsOverrides: BoardSettingsOverrides(
+                animationDuration: animationDuration,
+                autoQueenPromotion: shell.canAutoQueen,
+                autoQueenPromotionOnPremove: shell.canAutoQueenOnPremove,
+                blindfoldMode: blindfoldMode,
+                enablePremoves: shell.canPremove && boardPrefs.premoves,
+              ),
+              orientation: orientation,
+              topTable: _GamePlayerTable(
+                gameId: widget.gameId,
+                side: topSide,
+                clockKey: topSide == Side.white ? widget.whiteClockKey : widget.blackClockKey,
+              ),
+              bottomTable: _GamePlayerTable(
+                gameId: widget.gameId,
+                side: bottomSide,
+                clockKey: bottomSide == Side.white ? widget.whiteClockKey : widget.blackClockKey,
+                // The claim-win countdown / choices are the user's action, so they
+                // are shown in the bottom table only.
+                showOpponentLeftCountdown: true,
+              ),
+              moveListBuilder: (type) => _GameMoveList(gameId: widget.gameId, type: type),
+              zenMode: shell.zen,
+              userActionsBar: _GameBottomBar(
+                id: widget.gameId,
+                onLoadGameCallback: widget.onLoadGameCallback,
+                onNewOpponentCallback: widget.onNewOpponentCallback,
+              ),
+            ),
+            Positioned.fill(
+              child: LiveUciTrainerOverlay(
+                gameId: widget.gameId,
+                boardKey: widget.boardKey,
+                orientation: orientation,
+              ),
+            ),
+          ],
         ),
       ),
     );
