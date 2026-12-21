@@ -304,13 +304,55 @@ jobs:
         env:
           TARGET_ABI: ${{ inputs.target_abi || 'android-arm64' }}
         run: |
-          if [ -f "lib/main_fdroid.dart" ]; then
-            echo "Building FOSS entrypoint: lib/main_fdroid.dart ($TARGET_ABI)"
-            flutter build apk --release -t lib/main_fdroid.dart --target-platform "$TARGET_ABI"
-          else
-            echo "Building default entrypoint: lib/main.dart ($TARGET_ABI)"
-            flutter build apk --release --target-platform "$TARGET_ABI"
-          fi
+          python3 - << 'PYEOF'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          target_abi = os.environ.get("TARGET_ABI", "android-arm64")
+
+          # Auto-detect all String.fromEnvironment keys in lib/ so production lichess.org is always used
+          defines = {
+              "LICHESS_HOST": "lichess.org",
+              "LICHESS_WS_HOST": "socket.lichess.org",
+          }
+
+          pattern = re.compile(
+              r"String\.fromEnvironment\(\s*['\"]([^'\"]+)['\"](?:\s*,\s*defaultValue\s*:\s*['\"]([^'\"]*)['\"])?",
+              re.S,
+          )
+
+          lib_dir = Path("lib")
+          if lib_dir.is_dir():
+              for dart_file in sorted(lib_dir.rglob("*.dart")):
+                  txt = dart_file.read_text(encoding="utf-8", errors="ignore")
+                  if "fromEnvironment" not in txt:
+                      continue
+                  for key, default_val in pattern.findall(txt):
+                      default_val = default_val or ""
+                      if "lichess.dev" in default_val:
+                          defines[key] = default_val.replace("lichess.dev", "lichess.org")
+                      elif key in ("LICHESS_HOST", "LICHESS_WS_HOST"):
+                          pass
+
+          # Log constants.dart for transparency
+          const_file = Path("lib/src/constants.dart")
+          if const_file.is_file():
+              print("=== Detected constants.dart environment entries ===")
+              for line in const_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                  if "fromEnvironment" in line or "lichess" in line.lower():
+                      print(" ", line)
+
+          cmd = ["flutter", "build", "apk", "--release", "--target-platform", target_abi]
+          if Path("lib/main_fdroid.dart").is_file():
+              cmd += ["-t", "lib/main_fdroid.dart"]
+          for k, v in sorted(defines.items()):
+              cmd.append(f"--dart-define={k}={v}")
+
+          print("Running:", " ".join(cmd))
+          subprocess.run(cmd, check=True)
+          PYEOF
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
